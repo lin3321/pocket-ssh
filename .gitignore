@@ -1,0 +1,17 @@
+# Compiled release binaries (distributed via GitHub Releases)
+dist/
+*.exe
+pocket-ssh
+
+# Private keys & secrets (never commit!)
+*.pem
+*.key
+*.ppk
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

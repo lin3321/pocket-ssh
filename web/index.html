@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pocket SSH — 多 VPS 同屏防冻结 SSH 终端</title>
+  <link rel="stylesheet" href="/vendor/xterm.css" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- 主工作台视图 -->
+  <div id="terminalView" class="terminal-view">
+    <!-- 顶部栏：多机标签 + 新建连接 + 上传/分屏/工具栏 -->
+    <header class="topbar">
+      <div class="topbar-tabs-wrap">
+        <div class="mini-brand" title="Pocket SSH v2.3 多机工作台">&gt;_</div>
+        <div id="tabBar" class="tab-bar"></div>
+        <button id="addConnBtn" class="tool-btn accent add-tab-btn" title="在当前页面新增一台 VPS 连接">＋ 连接 VPS</button>
+      </div>
+
+      <div class="topbar-right">
+        <input id="quickUploadInput" type="file" multiple hidden />
+        <button id="screenshotBtn" class="tool-btn shot" title="内置截图并直接上传到 VPS（快捷键 Alt+Shift+S，支持框选裁剪、红框/箭头/画笔标注）">📷 截图</button>
+        <button id="screenshotDelayBtn" class="tool-btn shot-sub" title="3 秒延时截屏（有时间切到其他软件窗口再抓拍）">⏱3s</button>
+        <button id="quickUploadBtn" class="tool-btn upload" title="选择本地文件/图片上传到当前 VPS（也支持直接拖入终端或 Ctrl+V 粘贴截图）">⬆ 上传</button>
+        <label class="topbar-toggle" title="上传或粘贴截图后，自动把 VPS 上的绝对路径填入当前终端（方便直接喂给 Antigravity CLI）">
+          <input id="autoInsertPathCheck" type="checkbox" checked />
+          <span>自动填路径</span>
+        </label>
+        <button id="sftpBtn" class="tool-btn" title="打开当前聚焦 VPS 的 SFTP 文件管理面板">📁 文件管理</button>
+        <div class="divider"></div>
+        <button id="splitModeBtn" class="tool-btn" title="切换单屏标签 / 多 VPS 同屏平铺分屏">⊞ 同屏分屏</button>
+        <button id="unfreezeBtn" class="tool-btn accent" title="向当前聚焦终端发送 XON 解冻信号并强制重绘">🔄 解冻</button>
+        <button id="tmuxBtn" class="tool-btn" title="在当前聚焦 VPS 启动或恢复 tmux 会话（按住 Shift+拖动可划选文字并 Ctrl+C 复制）">⚡ tmux</button>
+        <div class="divider"></div>
+        <button id="fontDecBtn" class="tool-btn icon-only" title="缩小字号">A-</button>
+        <button id="fontIncBtn" class="tool-btn icon-only" title="放大字号">A+</button>
+        <div class="divider"></div>
+        <button id="shutdownBtn" class="tool-btn danger" title="断开全部 VPS 并安全退出后台程序">⏻ 退出</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- 多终端网格/标签容器 -->
+      <div id="panesGrid" class="panes-grid mode-tabs"></div>
+
+      <!-- 空状态引导（当没有活跃连接时） -->
+      <div id="emptyWorkspace" class="empty-workspace hidden">
+        <div class="empty-box">
+          <div class="brand-logo" style="margin:0 auto 14px;">&gt;_</div>
+          <h2>当前没有已连接的 VPS</h2>
+          <p class="subtitle">点击下方按钮连接服务器，支持在同一页面同时连接并分屏操作多台 VPS</p>
+          <button id="emptyAddBtn" class="primary-btn" style="margin-top:16px;max-width:220px;">＋ 新建 VPS 连接</button>
+        </div>
+      </div>
+
+      <!-- SFTP 文件管理侧边栏（自动跟随当前聚焦的 VPS） -->
+      <aside id="sftpDrawer" class="sftp-drawer hidden">
+        <div class="sftp-header">
+          <span id="sftpTitle" class="sftp-title">📁 远程文件 (SFTP)</span>
+          <button id="closeSftpBtn" class="tool-btn icon-only">✕</button>
+        </div>
+        <div class="sftp-pathbar">
+          <button id="sftpUpBtn" class="tool-btn icon-only" title="上一级目录">⬆</button>
+          <input id="sftpPathInput" type="text" value="~" />
+          <button id="sftpGoBtn" class="tool-btn icon-only" title="刷新/跳转">↻</button>
+        </div>
+        <div id="sftpDropUpload" class="sftp-upload-bar">
+          <input id="sftpFileInput" type="file" multiple hidden />
+          <span>点击或拖拽文件/图片上传到当前目录</span>
+        </div>
+        <div id="sftpStatus" class="sftp-status hidden"></div>
+        <div id="sftpList" class="sftp-list"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 新建连接弹窗 / 初始登录遮罩 -->
+  <div id="loginModal" class="login-view modal-overlay">
+    <div class="login-card">
+      <div class="brand-header">
+        <div class="brand-logo">&gt;_</div>
+        <div style="flex:1;min-width:0;">
+          <h1>Pocket SSH <span class="ver-pill">v2.3 多机版</span></h1>
+          <p class="subtitle">无黑窗运行 · 多 VPS 分屏 · 内置截图标注直传 · 拖拽文件上传</p>
+        </div>
+        <button id="closeLoginModalBtn" type="button" class="tool-btn icon-only hidden" title="关闭并返回终端">✕</button>
+      </div>
+
+      <!-- 快捷书签 -->
+      <div id="bookmarkSection" class="bookmark-section hidden">
+        <div class="section-label">常用主机（点击快速填充）</div>
+        <div id="bookmarkList" class="bookmark-list"></div>
+      </div>
+
+      <form id="connectForm" autocomplete="off">
+        <div class="form-row">
+          <div class="form-group flex-3">
+            <label for="hostInput">主机 IP / 域名</label>
+            <input id="hostInput" type="text" placeholder="例如 203.0.113.10 或 ec2-xx.amazonaws.com" required />
+          </div>
+          <div class="form-group flex-1">
+            <label for="portInput">端口</label>
+            <input id="portInput" type="number" value="22" min="1" max="65535" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label for="userInput">用户名</label>
+            <div class="quick-users">
+              <button type="button" class="pill-btn" data-user="ubuntu">ubuntu</button>
+              <button type="button" class="pill-btn" data-user="ec2-user">ec2-user</button>
+              <button type="button" class="pill-btn" data-user="root">root</button>
+              <button type="button" class="pill-btn" data-user="admin">admin</button>
+            </div>
+          </div>
+          <input id="userInput" type="text" value="ubuntu" placeholder="输入 SSH 登录用户名" required />
+        </div>
+
+        <!-- 认证方式切换 -->
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" data-auth="pem">上传 .pem 私钥</button>
+          <button type="button" class="auth-tab" data-auth="password">账号密码登录</button>
+        </div>
+
+        <!-- PEM 私钥面板 -->
+        <div id="pemPanel" class="auth-panel">
+          <div id="dropZone" class="drop-zone">
+            <input id="pemFileInput" type="file" accept=".pem,.key,.ppk,.txt,*" hidden />
+            <div class="drop-icon">🔑</div>
+            <div id="dropTitle" class="drop-title">点击选择或拖拽 AWS .pem 私钥文件到这里</div>
+            <div id="dropSub" class="drop-sub">仅在内存中使用，绝不写入本机硬盘</div>
+          </div>
+
+          <div class="paste-toggle-row">
+            <button type="button" id="togglePasteBtn" class="link-btn">或者手动粘贴私钥内容 ▾</button>
+            <button type="button" id="clearPemBtn" class="link-btn danger hidden">清除已选私钥</button>
+          </div>
+          <textarea id="pemTextInput" class="pem-textarea hidden" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."></textarea>
+
+          <div class="form-group compact">
+            <label for="passphraseInput">私钥口令（未加密私钥留空即可）</label>
+            <input id="passphraseInput" type="password" placeholder="如果 .pem 设置了 Passphrase 在此填写" />
+          </div>
+        </div>
+
+        <!-- 密码登录面板 -->
+        <div id="passwordPanel" class="auth-panel hidden">
+          <div class="form-group">
+            <label for="passwordInput">SSH 登录密码</label>
+            <div class="password-wrap">
+              <input id="passwordInput" type="password" placeholder="输入远程主机密码" />
+              <button type="button" id="togglePwdBtn" class="eye-btn" title="显示/隐藏密码">👁</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input id="saveBookmarkCheck" type="checkbox" checked />
+            <span>记住主机地址（仅保存 IP/端口/用户名，不存密码和私钥）</span>
+          </label>
+        </div>
+
+        <div id="errorBox" class="error-box hidden"></div>
+
+        <button id="connectBtn" type="submit" class="primary-btn">
+          <span id="connectBtnText">连接服务器</span>
+        </button>
+      </form>
+
+      <div class="tips-footer">
+        防冻结引擎：xterm.js 5.5 + 禁用 XOFF + 8ms 合批 + 关闭浏览器自动安全退出后台进程
+      </div>
+    </div>
+  </div>
+
+  <!-- 已退出遮罩 -->
+  <div id="shutdownOverlay" class="login-view modal-overlay hidden">
+    <div class="login-card" style="text-align:center;max-width:420px;">
+      <div class="brand-logo" style="margin:0 auto 14px;">✓</div>
+      <h2 style="margin:0 0 8px;">Pocket SSH 已安全退出</h2>
+      <p class="subtitle">所有 SSH 会话、内存私钥与后台进程均已销毁，现在可以直接关闭此网页标签。</p>
+    </div>
+  </div>
+
+  <!-- 上传完成浮动提示条 -->
+  <div id="uploadResultBar" class="upload-result-bar hidden">
+    <span id="uploadResultText"></span>
+    <button id="uploadCopyBtn" class="banner-btn secondary">复制路径</button>
+    <button id="uploadInsertBtn" class="banner-btn">填入终端</button>
+    <button id="uploadCloseBtn" class="tool-btn icon-only">✕</button>
+  </div>
+
+  <!-- Toast 通知 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/vendor/xterm.min.js"></script>
+  <script src="/vendor/addon-fit.min.js"></script>
+  <script src="/vendor/addon-web-links.min.js"></script>
+  <script src="/vendor/addon-unicode11.min.js"></script>
+  <script src="/screenshot.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
